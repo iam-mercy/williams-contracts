@@ -157,10 +157,39 @@ is_exempt() {
 # definitions [id]: target. Skips images and bare autolinks.
 extract_links() {
   local file="$1"
-  # Inline links: [text](target) — capture the target inside parentheses.
-  # Use grep -oE to find all occurrences.
-  grep -oE '\]\([^)]+\)' "$file" 2>/dev/null \
-    | sed -E 's/^\]\(//; s/\)$//' || true
+  # Inline links: [text](target) — capture the target inside parentheses,
+  # allowing balanced parentheses within the destination (e.g. file(1).md).
+  awk '
+    {
+      line = $0
+      n = length(line)
+      i = 1
+      while (i <= n) {
+        c = substr(line, i, 1)
+        if (c == "\\") { i += 2; continue }
+        if (c == "]" && substr(line, i + 1, 1) == "(") {
+          j = i + 2
+          depth = 1
+          start = j
+          while (j <= n && depth > 0) {
+            d = substr(line, j, 1)
+            if (d == "\\") { j += 2; continue }
+            if (d == "(") { depth++ }
+            else if (d == ")") { depth-- }
+            if (depth == 0) break
+            j++
+          }
+          if (depth == 0) {
+            target = substr(line, start, j - start)
+            if (target != "") print target
+            i = j + 1
+            continue
+          }
+        }
+        i++
+      }
+    }
+  ' "$file" 2>/dev/null || true
   # Reference-style definitions: [id]: target
   grep -oE '^[[:space:]]*\[[^]]+\]:[[:space:]]+[^[:space:]]+' "$file" 2>/dev/null \
     | sed -E 's/^[[:space:]]*\[[^]]+\]:[[:space:]]+//' || true
@@ -247,84 +276,6 @@ run_check() {
 
   for doc in "${MAINTAINED_DOCS[@]}"; do
     if [[ ! -f "$doc" ]]; then
-      printf 'MISSING DOCUMENT: %s\n' "$doc" >&2
-      overall=1
-      continue
-    fi
-    if ! check_file "$doc"; then
-      overall=1
-    fi
-  done
+      printf 'MISSING 
 
-  # Also check docs/**/*.md if present.
-  if [[ -d "docs" ]]; then
-    while IFS= read -r doc; do
-      [[ -z "$doc" ]] && continue
-      if ! check_file "$doc"; then
-        overall=1
-      fi
-    done < <(find docs -type f -name '*.md' | sort)
-  fi
-
-  return "$overall"
-}
-
-# ---------------------------------------------------------------------------
-# Self-test mode: verify slugify and fragment resolution against fixtures,
-# including accented and non-Latin headings with percent-encoded fragments.
-# ---------------------------------------------------------------------------
-run_self_test() {
-  local failed=0
-  local tmpdir
-  tmpdir=$(mktemp -d)
-  trap 'rm -rf "$tmpdir"' RETURN
-
-  # Fixture document with accented and non-Latin headings.
-  cat > "$tmpdir/fixture.md" <<'EOF'
-# Café Résumé
-
-# 日本語の見出し
-
-# Über Straße
-
-See [cafe](#caf%C3%A9-r%C3%A9sum%C3%A9) and [jp](#%E6%97%A5%E6%9C%AC%E8%AA%9E%E3%81%AE%E8%A6%8B%E5%87%BA%E3%81%97) and [uber](#%C3%BCber-stra%C3%9Fe).
-EOF
-
-  if ! check_file "$tmpdir/fixture.md"; then
-    printf 'SELF-TEST FAILED: Unicode heading fragments did not resolve\n' >&2
-    failed=1
-  fi
-
-  # Negative fixture: a fragment that should not resolve.
-  cat > "$tmpdir/broken.md" <<'EOF'
-# Café
-
-See [missing](#caf%C3%A9-missing).
-EOF
-
-  if check_file "$tmpdir/broken.md" 2>/dev/null; then
-    printf 'SELF-TEST FAILED: broken Unicode fragment unexpectedly resolved\n' >&2
-    failed=1
-  fi
-
-  if (( failed == 0 )); then
-    printf 'Self-tests passed.\n'
-  fi
-  return "$failed"
-}
-
-# ---------------------------------------------------------------------------
-# Entry point
-# ---------------------------------------------------------------------------
-case "${1:-}" in
-  --self-test)
-    run_self_test
-    ;;
-  "")
-    run_check
-    ;;
-  *)
-    printf 'Usage: %s [--self-test]\n' "$0" >&2
-    exit 2
-    ;;
-esac
+/* … truncated 1971 chars — edit only what you need near the top … */
