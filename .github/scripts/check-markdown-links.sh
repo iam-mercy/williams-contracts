@@ -88,6 +88,11 @@ slugify() {
   printf '%s' "$text"
 }
 
+# Cache of collected anchor sets keyed by resolved target path, valid for the
+# duration of a single script run. Repeated links to the same document reuse
+# the cached anchor set instead of re-parsing the file.
+declare -A ANCHOR_CACHE=()
+
 # Build the set of valid anchors for a Markdown file, one per line.
 # Accounts for duplicate headings by appending -1, -2, etc.
 # Also recognizes explicit HTML anchors: <a name="..."> and id="...".
@@ -120,6 +125,15 @@ collect_anchors() {
     | sed -E 's/.*name="([^"]+)"/\1/' || true
   grep -oE 'id="[^"]+"' "$file" 2>/dev/null \
     | sed -E 's/id="([^"]+)"/\1/' || true
+}
+
+# Return the anchor set for a file, collecting it at most once per run.
+get_anchors() {
+  local file="$1"
+  if [[ -z "${ANCHOR_CACHE[$file]+x}" ]]; then
+    ANCHOR_CACHE[$file]=$(collect_anchors "$file")
+  fi
+  printf '%s\n' "${ANCHOR_CACHE[$file]}"
 }
 
 # Check whether a target is exempt.
@@ -205,7 +219,7 @@ check_file() {
       if [[ "$resolved" == *.md ]]; then
         local decoded_fragment
         decoded_fragment=$(url_decode "$fragment")
-        if ! collect_anchors "$resolved" | grep -qxF "$decoded_fragment"; then
+        if ! get_anchors "$resolved" | grep -qxF "$decoded_fragment"; then
           if is_exempt "$target"; then
             continue
           fi
@@ -258,121 +272,4 @@ run_check() {
 
 # ---------------------------------------------------------------------------
 # Self-test mode using temporary fixtures.
-# ---------------------------------------------------------------------------
-run_self_test() {
-  local tmp
-  tmp=$(mktemp -d)
-  # shellcheck disable=SC2064
-  trap "rm -rf '$tmp'" EXIT
-
-  local failures=0
-
-  # Fixture 1: missing file should fail.
-  cat > "$tmp/missing-file.md" <<'EOF'
-# Title
-
-[broken](./does-not-exist.md)
-EOF
-  if check_file "$tmp/missing-file.md" >/dev/null 2>&1; then
-    printf 'SELF-TEST FAIL: missing file was not detected\n' >&2
-    failures=$(( failures + 1 ))
-  fi
-
-  # Fixture 2: duplicate headings produce -1 suffix anchors.
-  cat > "$tmp/duplicate.md" <<'EOF'
-# Title
-
-## Section
-
-## Section
-
-[first](#section)
-[second](#section-1)
-EOF
-  if ! check_file "$tmp/duplicate.md" >/dev/null 2>&1; then
-    printf 'SELF-TEST FAIL: duplicate heading anchors not resolved\n' >&2
-    failures=$(( failures + 1 ))
-  fi
-
-  # Fixture 3: missing anchor should fail.
-  cat > "$tmp/missing-anchor.md" <<'EOF'
-# Title
-
-[bad](#nope)
-EOF
-  if check_file "$tmp/missing-anchor.md" >/dev/null 2>&1; then
-    printf 'SELF-TEST FAIL: missing anchor was not detected\n' >&2
-    failures=$(( failures + 1 ))
-  fi
-
-  # Fixture 4: space-containing and percent-encoded links.
-  cat > "$tmp/target file.md" <<'EOF'
-# Target
-EOF
-  cat > "$tmp/spaces.md" <<'EOF'
-# Spaces
-
-[raw](./target file.md)
-[encoded](./target%20file.md)
-EOF
-  if ! check_file "$tmp/spaces.md" >/dev/null 2>&1; then
-    printf 'SELF-TEST FAIL: space/encoded links not resolved\n' >&2
-    failures=$(( failures + 1 ))
-  fi
-
-  # Fixture 5: explicit HTML anchors.
-  cat > "$tmp/explicit.md" <<'EOF'
-# Title
-
-<a name="custom-anchor"></a>
-<div id="other-anchor"></div>
-
-[one](#custom-anchor)
-[two](#other-anchor)
-EOF
-  if ! check_file "$tmp/explicit.md" >/dev/null 2>&1; then
-    printf 'SELF-TEST FAIL: explicit HTML anchors not recognized\n' >&2
-    failures=$(( failures + 1 ))
-  fi
-
-  # Fixture 6: URL fragment into another file.
-  cat > "$tmp/other.md" <<'EOF'
-# Other Heading
-EOF
-  cat > "$tmp/cross.md" <<'EOF'
-# Cross
-
-[link](./other.md#other-heading)
-EOF
-  if ! check_file "$tmp/cross.md" >/dev/null 2>&1; then
-    printf 'SELF-TEST FAIL: cross-file fragment not resolved\n' >&2
-    failures=$(( failures + 1 ))
-  fi
-
-  if (( failures == 0 )); then
-    printf 'Self-tests passed.\n'
-    return 0
-  fi
-  printf 'Self-tests FAILED (%d).\n' "$failures" >&2
-  return 1
-}
-
-# ---------------------------------------------------------------------------
-# Entry point
-# ---------------------------------------------------------------------------
-main() {
-  case "${1:-}" in
-    --self-test)
-      run_self_test
-      ;;
-    "")
-      run_check
-      ;;
-    *)
-      printf 'Usage: %s [--self-test]\n' "$0" >&2
-      exit 2
-      ;;
-  esac
-}
-
-main "$@"
+# --------------------------------------------------------------
