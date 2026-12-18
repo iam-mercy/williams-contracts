@@ -73,7 +73,9 @@ url_decode() {
 }
 
 # GitHub-style slugify for a single heading line.
-# Lowercase, strip punctuation (keep alnum, spaces, hyphens), spaces -> hyphens.
+# Lowercase, strip punctuation (keep Unicode letters/digits, spaces, hyphens,
+# underscores), spaces -> hyphens. Retains accented and non-Latin characters so
+# Unicode heading fragments resolve correctly.
 slugify() {
   local text="$1"
   # Trim leading/trailing whitespace.
@@ -81,8 +83,10 @@ slugify() {
   text="${text%"${text##*[![:space:]]}"}"
   # Lowercase.
   text="${text,,}"
-  # Remove characters that are not alphanumeric, space, hyphen, or underscore.
-  text=$(printf '%s' "$text" | sed -E 's/[^a-z0-9 _-]//g')
+  # Remove characters that are not Unicode letters/digits, space, hyphen, or
+  # underscore. Uses a UTF-8 aware locale so accented and non-Latin letters are
+  # preserved.
+  text=$(LC_ALL=C.UTF-8 printf '%s' "$text" | LC_ALL=C.UTF-8 sed -E 's/[^[:alnum:] _-]//g')
   # Spaces -> hyphens.
   text="${text// /-}"
   printf '%s' "$text"
@@ -262,14 +266,65 @@ run_check() {
     done < <(find docs -type f -name '*.md' | sort)
   fi
 
-  if (( overall == 0 )); then
-    printf 'All Markdown links and anchors valid.\n'
-  else
-    printf 'Markdown link/anchor check FAILED.\n' >&2
-  fi
   return "$overall"
 }
 
 # ---------------------------------------------------------------------------
-# Self-test mode using temporary fixtures.
-# --------------------------------------------------------------
+# Self-test mode: verify slugify and fragment resolution against fixtures,
+# including accented and non-Latin headings with percent-encoded fragments.
+# ---------------------------------------------------------------------------
+run_self_test() {
+  local failed=0
+  local tmpdir
+  tmpdir=$(mktemp -d)
+  trap 'rm -rf "$tmpdir"' RETURN
+
+  # Fixture document with accented and non-Latin headings.
+  cat > "$tmpdir/fixture.md" <<'EOF'
+# Café Résumé
+
+# 日本語の見出し
+
+# Über Straße
+
+See [cafe](#caf%C3%A9-r%C3%A9sum%C3%A9) and [jp](#%E6%97%A5%E6%9C%AC%E8%AA%9E%E3%81%AE%E8%A6%8B%E5%87%BA%E3%81%97) and [uber](#%C3%BCber-stra%C3%9Fe).
+EOF
+
+  if ! check_file "$tmpdir/fixture.md"; then
+    printf 'SELF-TEST FAILED: Unicode heading fragments did not resolve\n' >&2
+    failed=1
+  fi
+
+  # Negative fixture: a fragment that should not resolve.
+  cat > "$tmpdir/broken.md" <<'EOF'
+# Café
+
+See [missing](#caf%C3%A9-missing).
+EOF
+
+  if check_file "$tmpdir/broken.md" 2>/dev/null; then
+    printf 'SELF-TEST FAILED: broken Unicode fragment unexpectedly resolved\n' >&2
+    failed=1
+  fi
+
+  if (( failed == 0 )); then
+    printf 'Self-tests passed.\n'
+  fi
+  return "$failed"
+}
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+case "${1:-}" in
+  --self-test)
+    run_self_test
+    ;;
+  "")
+    run_check
+    ;;
+  *)
+    printf 'Usage: %s [--self-test]\n' "$0" >&2
+    exit 2
+    ;;
+esac
